@@ -1,0 +1,61 @@
+{
+  "pluginId": "coc7",
+  "implementationVersion": "0.1.0",
+  "contractVersion": "1",
+  "schemaVersion": "1",
+  "entry": "plugin.js",
+  "contentDigest": "",
+  "capabilities": [
+    "character.read",
+    "character.write",
+    "random.draw",
+    "chat.result"
+  ],
+  "dependencies": [
+    "builtin.chat"
+  ],
+  "actions": [
+    {
+      "name": "coc7.roll",
+      "handler": "roll",
+      "requiresLog": true,
+      "describe": "describeRoll"
+    },
+    {
+      "name": "coc7.check",
+      "handler": "check",
+      "requiresLog": true,
+      "describe": "describeCheck"
+    },
+    {
+      "name": "coc7.sanCheck",
+      "handler": "sanCheck",
+      "requiresLog": true,
+      "describe": "describeSanCheck"
+    },
+    {
+      "name": "coc7.st",
+      "handler": "st",
+      "requiresLog": true,
+      "describe": "describeSt"
+    }
+  ],
+  "queries": [
+    {
+      "name": "coc7.character",
+      "handler": "character"
+    }
+  ],
+  "windows": [
+    {
+      "windowId": "sheet",
+      "entry": "window/index.html"
+    }
+  ],
+  "listeners": [
+    {
+      "event": "chat.message",
+      "handler": "parse"
+    }
+  ]
+}
