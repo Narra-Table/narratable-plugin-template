@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CoC 7th 调查员角色卡</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="sheet">
+    <header class="topbar">
+      <div class="topbar-main">
+        <span class="badge">CoC 7th</span>
+        <select id="characterSelect" aria-label="选择房间调查员"></select>
+        <span id="revBadge" class="muted">rev -</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="closeBtn" type="button" class="btn-ghost">关闭</button>
+      </div>
+    </header>
+
+    <section class="controls-bar">
+      <label class="field-inline">
+        <span>帷幕</span>
+        <select id="audienceSelect">
+          <option value="room">全房公开</option>
+          <option value="kp">仅 KP 暗骰</option>
+        </select>
+      </label>
+      <label class="field-inline">
+        <span>奖惩骰</span>
+        <select id="bpSelect">
+          <option value="0">常规 (0)</option>
+          <option value="1">奖励骰 (+1B)</option>
+          <option value="2">奖励骰 (+2B)</option>
+          <option value="-1">惩罚骰 (-1P)</option>
+          <option value="-2">惩罚骰 (-2P)</option>
+        </select>
+      </label>
+      <label class="field-inline">
+        <span>修正</span>
+        <input id="bonusInput" type="number" value="0" step="5" class="num-sm" />
+      </label>
+    </section>
+
+    <div id="emptyState" class="empty-box" hidden>
+      当前房间尚未导入 CoC 7th 调查员角色副本。请先在角色面板导入角色。
+    </div>
+
+    <main id="cardBody" hidden>
+      <section class="panel">
+        <div class="bio-row">
+          <div>
+            <h2 id="charName" class="char-title">-</h2>
+            <p id="charMeta" class="muted"></p>
+          </div>
+          <div class="derived-box">
+            <span>DB <strong id="derivedDb">0</strong></span>
+            <span>体格 <strong id="derivedBuild">0</strong></span>
+          </div>
+        </div>
+
+        <div class="status-grid">
+          <div class="status-card">
+            <div class="status-head">
+              <span>HP 生命</span>
+              <strong id="hpText">0 / 0</strong>
+            </div>
+            <div class="bar-track"><div id="hpBar" class="bar-fill hp"></div></div>
+            <div class="delta-row">
+              <button type="button" data-delta="hp:-1">-1</button>
+              <button type="button" data-delta="hp:1">+1</button>
+            </div>
+          </div>
+
+          <div class="status-card">
+            <div class="status-head">
+              <span>MP 魔法</span>
+              <strong id="mpText">0 / 0</strong>
+            </div>
+            <div class="bar-track"><div id="mpBar" class="bar-fill mp"></div></div>
+            <div class="delta-row">
+              <button type="button" data-delta="mp:-1">-1</button>
+              <button type="button" data-delta="mp:1">+1</button>
+            </div>
+          </div>
+
+          <div class="status-card">
+            <div class="status-head">
+              <span>SAN 理智</span>
+              <strong id="sanText">0 / 0</strong>
+            </div>
+            <div class="bar-track"><div id="sanBar" class="bar-fill san"></div></div>
+            <div class="delta-row">
+              <button type="button" data-delta="san:-1">-1</button>
+              <button type="button" data-delta="san:1">+1</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel sc-panel">
+        <div class="section-head">
+          <span>理智检定 (SAN Check)</span>
+          <span class="muted">公开模式下自动扣减 SAN</span>
+        </div>
+        <div class="sc-row">
+          <button type="button" data-sc="0/1">SC 0/1</button>
+          <button type="button" data-sc="0/1d3">SC 0/1d3</button>
+          <button type="button" data-sc="1/1d6">SC 1/1d6</button>
+          <input id="scCustom" type="text" value="1/1d4" placeholder="成功/失败 如 1/1d6" />
+          <button id="scSubmit" type="button" class="btn-accent">检定</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="section-head">
+          <span>核心属性（点击属性立即检定）</span>
+        </div>
+        <div id="statsGrid" class="stats-grid"></div>
+      </section>
+
+      <section class="panel">
+        <div class="section-head">
+          <span>调查员技能（点击技能立即检定）</span>
+          <input id="skillFilter" type="search" placeholder="筛选技能…" class="filter-input" />
+        </div>
+        <div id="skillsGrid" class="skills-grid"></div>
+        <form id="stForm" class="st-row">
+          <input id="stInput" type="text" placeholder="快捷录卡/改值：如 侦查75 图书馆+5 hp-2" />
+          <button id="stSubmit" type="submit">应用 (.st)</button>
+        </form>
+      </section>
+    </main>
+
+    <footer id="statusBar" class="status-footer">正在连接窗口桥…</footer>
+  </div>
+  <script src="index.js"></script>
+</body>
+</html>
