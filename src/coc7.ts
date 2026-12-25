@@ -1,11 +1,7 @@
-import type { PluginCpi } from "../ntp";
+import type { NarrowAudience, ParseContext, ParseResult, PluginCpi } from "../ntp";
 import { evaluateDice, evaluateMaxDice, FULLWIDTH_MAP, rollD100WithBP } from "./dice";
 
-export type { PluginCpi };
-
-export interface ParseContext {
-  roomCharacterId?: string;
-}
+export type { NarrowAudience, ParseContext, ParseResult, PluginCpi };
 
 export interface Coc7Stats {
   str: number;
@@ -35,6 +31,28 @@ export interface Coc7CharacterData {
   skills: Record<string, number>;
   cocRule?: number;
 }
+
+export interface Coc7DiceMaidData {
+  copywriting: Record<string, string[]>;
+  description?: string;
+}
+
+export const COC_RULE_STATE_KEY = "rule";
+
+export const COC_RULE_LABELS: Record<number, string> = {
+  0: "规则书（出1大成功，不满50出96-100/满50出100大失败）",
+  1: "房规1（不满50出1/满50出1-5大成功，不满50出96-100/满50出100大失败）",
+  2: "常用房规（1-5且成功为大成功，96-100且失败为大失败）",
+  3: "极端房规（1-5大成功，96-100大失败）",
+  4: "困难房规（1-5且≤1/10大成功，不满50出96+1/10/满50出100大失败）",
+  5: "极限房规（1-2且≤1/5大成功，不满50出96-100/满50出99-100大失败）",
+};
+
+const MAX_COPYWRITING_KEYS = 64;
+const MAX_COPYWRITING_KEY_LEN = 64;
+const MAX_COPYWRITING_LINES_PER_KEY = 32;
+const MAX_COPYWRITING_LINE_LEN = 500;
+const MAX_COPYWRITING_DESC_LEN = 500;
 
 export const ABILITY_ALIASES: Record<string, string> = {
   str: "str",
@@ -92,6 +110,9 @@ export const ABILITY_ALIASES: Record<string, string> = {
   领航: "导航",
   重型机械: "操作重型机械",
   侦察: "侦查",
+  手枪: "射击(手枪)",
+  步枪: "射击(步枪/霰弹枪)",
+  霰弹枪: "射击(步枪/霰弹枪)",
 };
 
 export const STAT_LABELS: Record<string, string> = {
@@ -124,11 +145,149 @@ function isBoundedInt(v: unknown, min: number, max: number): v is number {
   return typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
 }
 
+function readSpaceCocRule(cpi: PluginCpi): { revision: string; cocRule?: number } {
+  if (!cpi || typeof cpi.readSpaceState !== "function") {
+    return { revision: "0" };
+  }
+  try {
+    const state = cpi.readSpaceState(COC_RULE_STATE_KEY);
+    if (!state) {
+      return { revision: "0" };
+    }
+    const revision = typeof state.revision === "string" && state.revision ? state.revision : "0";
+    const cocRule = isPlainObject(state.data) && isBoundedInt(state.data.cocRule, 0, 5) ? state.data.cocRule : undefined;
+    return cocRule !== undefined ? { revision, cocRule } : { revision };
+  } catch {
+    return { revision: "0" };
+  }
+}
+
+export function parseWeightedLine(raw: string): { weight: number; text: string } {
+  const m = raw.match(/^::(\d+)::([\s\S]*)$/);
+  if (!m) {
+    return { weight: 1, text: raw };
+  }
+  const parsed = parseInt(m[1], 10);
+  const weight = Number.isFinite(parsed) && parsed >= 1 ? Math.min(10000, parsed) : 1;
+  return { weight, text: m[2] };
+}
+
+export function extractLastTagAndStrip(text: string): { text: string; tag?: string } {
+  const re = /#([^#\s]{1,32})#/g;
+  let lastTag: string | undefined;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    lastTag = m[1];
+  }
+  const clean = text.replace(/#([^#\s]{1,32})#/g, "").replace(/[ \t]+\n/g, "\n").trim();
+  return lastTag !== undefined ? { text: clean, tag: lastTag } : { text: clean };
+}
+
+function readBotCopywriting(cpi: PluginCpi): Record<string, string[]> | null {
+  if (!cpi || typeof cpi.readBotCard !== "function") {
+    return null;
+  }
+  try {
+    const card = cpi.readBotCard();
+    if (!card || !isPlainObject(card.data) || !isPlainObject(card.data.copywriting)) {
+      return null;
+    }
+    return card.data.copywriting as Record<string, string[]>;
+  } catch {
+    return null;
+  }
+}
+
+function pickCopywritingLine(cpi: PluginCpi, eventKey: string): string | null {
+  const cw = readBotCopywriting(cpi);
+  if (!cw) return null;
+  const rawLines = cw[eventKey];
+  if (!Array.isArray(rawLines) || rawLines.length === 0) return null;
+
+  const entries: { weight: number; text: string }[] = [];
+  for (const raw of rawLines) {
+    if (typeof raw !== "string") continue;
+    const parsed = parseWeightedLine(raw);
+    if (parsed.text.trim().length === 0) continue;
+    entries.push(parsed);
+  }
+  if (entries.length === 0) return null;
+  if (entries.length === 1) return entries[0].text;
+
+  let totalWeight = 0;
+  for (const entry of entries) {
+    totalWeight += entry.weight;
+  }
+  if (totalWeight <= 1) return entries[0].text;
+
+  const draw = cpi.roll(totalWeight);
+  let acc = 0;
+  for (const entry of entries) {
+    acc += entry.weight;
+    if (draw <= acc) {
+      return entry.text;
+    }
+  }
+  return entries[entries.length - 1].text;
+}
+
+function replyWithCopywriting(
+  cpi: PluginCpi,
+  neutralFact: string,
+  eventKey: string | null,
+  fallbackTag?: string,
+): void {
+  let combined = neutralFact;
+  if (eventKey !== null) {
+    const flavor = pickCopywritingLine(cpi, eventKey);
+    if (flavor !== null && flavor.trim().length > 0) {
+      combined = `${neutralFact}\n${flavor}`;
+    }
+  }
+  const { text: cleanText, tag: extractedTag } = extractLastTagAndStrip(combined);
+  const finalTag = extractedTag ?? fallbackTag;
+  if (finalTag) {
+    cpi.reply(cleanText, finalTag);
+  } else {
+    cpi.reply(cleanText);
+  }
+}
+
+function validateDiceMaidData(d: Record<string, unknown>, keys: string[]): boolean {
+  const allowedTop = new Set(["copywriting", "description"]);
+  for (const k of keys) {
+    if (!allowedTop.has(k)) return false;
+  }
+  if (!isPlainObject(d.copywriting)) return false;
+  const cwKeys = Object.keys(d.copywriting);
+  if (cwKeys.length > MAX_COPYWRITING_KEYS) return false;
+  for (const k of cwKeys) {
+    if (k.length === 0 || k.length > MAX_COPYWRITING_KEY_LEN) return false;
+    const arr = d.copywriting[k];
+    if (!Array.isArray(arr) || arr.length > MAX_COPYWRITING_LINES_PER_KEY) return false;
+    for (const line of arr) {
+      if (typeof line !== "string" || line.length === 0 || line.length > MAX_COPYWRITING_LINE_LEN) {
+        return false;
+      }
+    }
+  }
+  if (d.description !== undefined) {
+    if (typeof d.description !== "string" || d.description.length > MAX_COPYWRITING_DESC_LEN) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function validate(raw: unknown): boolean {
   if (!isPlainObject(raw)) return false;
   const d = raw;
   const keys = Object.keys(d);
   if (keys.length === 0) return true;
+
+  if (Object.prototype.hasOwnProperty.call(d, "copywriting")) {
+    return validateDiceMaidData(d, keys);
+  }
 
   const allowedTop = new Set(["basic", "stats", "status", "skills", "cocRule"]);
   for (const k of keys) {
@@ -318,10 +477,13 @@ export function describeRoll(input: { expr?: string; reason?: string }): string 
 
 export function roll(input: { expr?: string; reason?: string }, cpi: PluginCpi) {
   const expr = (input && typeof input.expr === "string" && input.expr.trim()) || "1d100";
-  const reason = input && typeof input.reason === "string" && input.reason.trim() ? ` [${input.reason.trim()}]` : "";
+  const rawReason = input && typeof input.reason === "string" ? input.reason.trim() : "";
+  const reasonSuffix = rawReason ? ` [${rawReason}]` : "";
   const evaluated = evaluateDice(expr, (sides) => cpi.roll(sides), 100);
   const detailPart = evaluated.detail !== String(evaluated.value) ? `${evaluated.detail} = ${evaluated.value}` : `${evaluated.value}`;
-  cpi.reply(`🎲 掷骰${reason}：${evaluated.expr} = ${detailPart}`);
+  const neutralFact = `🎲 掷骰${reasonSuffix}：${evaluated.expr} = ${detailPart}`;
+  const eventKey = cpi.canWriteShared() ? "掷骰" : null;
+  replyWithCopywriting(cpi, neutralFact, eventKey);
   return { expr: evaluated.expr, value: evaluated.value, detail: evaluated.detail };
 }
 
@@ -353,18 +515,37 @@ export function describeCheck(input: CheckInput): string {
   return `发起「${input.skill.trim()}${modText}」检定${bpText}`.slice(0, 500);
 }
 
+const CHECK_COPYWRITING_KEYS: Record<"critical" | "extreme" | "hard" | "regular" | "failure" | "fumble", string> = {
+  critical: "大成功",
+  extreme: "极难成功",
+  hard: "困难成功",
+  regular: "常规成功",
+  failure: "失败",
+  fumble: "大失败",
+};
+
+const CHECK_MOOD_LABELS: Record<"critical" | "extreme" | "hard" | "regular" | "failure" | "fumble", string> = {
+  critical: "大成功",
+  extreme: "成功",
+  hard: "成功",
+  regular: "成功",
+  failure: "失败",
+  fumble: "大失败",
+};
+
 export function check(input: CheckInput, cpi: PluginCpi) {
   if (!input || typeof input.skill !== "string" || !input.skill.trim()) {
     throw new Error("invalid check input");
   }
+  const spaceRule = readSpaceCocRule(cpi);
   let target: number | undefined = typeof input.target === "number" ? input.target : undefined;
   let display = input.skill.trim();
-  let cocRule = 2;
+  let cardCocRule: number | undefined;
 
   if (input.roomCharacterId) {
     const card = cpi.readCharacter(input.roomCharacterId);
     const data = normalizeCardData(card.data);
-    cocRule = data.cocRule ?? 2;
+    cardCocRule = data.cocRule;
     const resolved = resolveCharacterField(data, display);
     display = resolved.display;
     if (target === undefined) {
@@ -375,6 +556,7 @@ export function check(input: CheckInput, cpi: PluginCpi) {
   if (target === undefined || !Number.isInteger(target)) {
     throw new Error(`未找到「${display}」数值，请绑定调查员卡或显式指定成功率`);
   }
+  const cocRule = spaceRule.cocRule ?? cardCocRule ?? 2;
   const bonus = typeof input.bonus === "number" && Number.isInteger(input.bonus) ? input.bonus : 0;
   const finalTarget = Math.max(0, target + bonus);
   const bp = typeof input.bp === "number" && Number.isInteger(input.bp) ? Math.max(-5, Math.min(5, input.bp)) : 0;
@@ -386,7 +568,9 @@ export function check(input: CheckInput, cpi: PluginCpi) {
       ? `D100=${rolled.finalRoll}`
       : `D100=${rolled.baseRoll} [${bp > 0 ? "奖励骰" : "惩罚骰"}:${rolled.extraTens.join(",")}] → ${rolled.finalRoll}`;
 
-  cpi.reply(`🎯 「${display}」检定：${bpDetail} / ${finalTarget} → 【${outcome.label}】`);
+  const neutralFact = `🎯 「${display}」检定：${bpDetail} / ${finalTarget} → 【${outcome.label}】`;
+  const eventKey = cpi.canWriteShared() ? CHECK_COPYWRITING_KEYS[outcome.level] : null;
+  replyWithCopywriting(cpi, neutralFact, eventKey, CHECK_MOOD_LABELS[outcome.level]);
   return {
     skill: display,
     roll: rolled.finalRoll,
@@ -414,11 +598,12 @@ export function sanCheck(input: SanCheckInput, cpi: PluginCpi) {
   if (!input || !input.roomCharacterId || !input.successLoss || !input.failLoss) {
     throw new Error("invalid sanCheck input");
   }
+  const spaceRule = readSpaceCocRule(cpi);
   const card = cpi.readCharacter(input.roomCharacterId);
   const data = normalizeCardData(card.data);
   const currentSan = data.status.san;
   const checkRoll = cpi.roll(100);
-  const cocRule = data.cocRule ?? 2;
+  const cocRule = spaceRule.cocRule ?? data.cocRule ?? 2;
   const outcome = judgeCheck(checkRoll, currentSan, cocRule);
   const expr = outcome.success ? input.successLoss : input.failLoss;
 
@@ -453,7 +638,26 @@ export function sanCheck(input: SanCheckInput, cpi: PluginCpi) {
       ? `应扣减 ${loss} 点 SAN（秘密帷幕下未自动改写公开角色卡）`
       : `SAN 保持 ${currentSan}`;
 
-  cpi.reply(`🧠 理智检定（${input.successLoss}/${input.failLoss}）：D100=${checkRoll}/${currentSan} 【${outcome.label}】，理智损失 ${lossDetail} 点 · ${stateNote}`);
+  const neutralFact = `🧠 理智检定（${input.successLoss}/${input.failLoss}）：D100=${checkRoll}/${currentSan} 【${outcome.label}】，理智损失 ${lossDetail} 点 · ${stateNote}`;
+  const eventKey =
+    outcome.level === "critical"
+      ? "理智检定_大成功"
+      : outcome.level === "fumble"
+        ? "理智检定_大失败"
+        : outcome.success
+          ? "理智检定_成功"
+          : "理智检定_失败";
+  const mood =
+    outcome.level === "critical"
+      ? "大成功"
+      : outcome.level === "fumble"
+        ? "大失败"
+        : loss >= 5
+          ? "疯狂"
+          : outcome.success
+            ? "成功"
+            : "失败";
+  replyWithCopywriting(cpi, neutralFact, eventKey, mood);
   return {
     roll: checkRoll,
     previousSan: currentSan,
@@ -586,6 +790,290 @@ export function st(input: StInput, cpi: PluginCpi) {
   cpi.writeCharacter(card.roomCharacterId, input.expectedRevision ?? card.revision, nextData);
   cpi.reply(`📝 属性更新完成：${logs.join("，")}`);
   return { updated: logs };
+}
+
+export interface StShowInput {
+  roomCharacterId: string;
+  field?: string;
+}
+
+export function describeStShow(input: StShowInput): string {
+  if (!input || !input.roomCharacterId) {
+    throw new Error("invalid stShow input");
+  }
+  const field = typeof input.field === "string" ? input.field.trim() : "";
+  return (field ? `查看调查员「${field}」属性` : "查看调查员属性摘要").slice(0, 500);
+}
+
+export function stShow(input: StShowInput, cpi: PluginCpi) {
+  if (!input || !input.roomCharacterId) {
+    throw new Error("invalid stShow input");
+  }
+  const card = cpi.readCharacter(input.roomCharacterId);
+  const data = normalizeCardData(card.data);
+  const derived = computeDerived(data.stats);
+  const rawField = typeof input.field === "string" ? input.field.trim() : "";
+
+  if (rawField) {
+    const lower = rawField.toLowerCase();
+    if (lower === "db" || rawField === "伤害加值") {
+      cpi.reply(`📋 伤害加值 (DB)：${derived.db}`);
+      return { field: "DB", value: derived.db };
+    }
+    if (lower === "build" || rawField === "体格") {
+      cpi.reply(`📋 体格：${derived.build}`);
+      return { field: "体格", value: derived.build };
+    }
+
+    const mapped = ABILITY_ALIASES[lower] ?? ABILITY_ALIASES[rawField] ?? rawField;
+    const resolved = resolveCharacterField(data, rawField);
+    if (resolved.value === undefined) {
+      throw new Error(`未找到「${resolved.display}」属性或技能`);
+    }
+
+    if (mapped === "hp") {
+      cpi.reply(`📋 HP：${data.status.hp} / ${data.status.maxHp}`);
+    } else if (mapped === "mp") {
+      cpi.reply(`📋 MP：${data.status.mp} / ${data.status.maxMp}`);
+    } else if (mapped === "san") {
+      cpi.reply(`📋 SAN：${data.status.san} / ${data.status.maxSan}`);
+    } else if (STATUS_KEYS.includes(mapped as keyof Coc7Status)) {
+      cpi.reply(`📋 ${resolved.display}：${resolved.value}`);
+    } else {
+      const hard = Math.floor(resolved.value / 2);
+      const extreme = Math.floor(resolved.value / 5);
+      cpi.reply(`📋 ${resolved.display}：${resolved.value}（困难 ${hard} / 极难 ${extreme}）`);
+    }
+    return { field: resolved.display, value: resolved.value };
+  }
+
+  const statusLine = `HP ${data.status.hp}/${data.status.maxHp} · MP ${data.status.mp}/${data.status.maxMp} · SAN ${data.status.san}/${data.status.maxSan}`;
+  const statsLine = STAT_KEYS.map((k) => `${STAT_LABELS[k]}${data.stats[k]}`).join(" ");
+  const skillEntries = Object.entries(data.skills).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const topSkills = skillEntries
+    .slice(0, 12)
+    .map(([name, val]) => `${name}${val}`)
+    .join("、");
+  const skillsLine =
+    skillEntries.length === 0
+      ? "暂无技能"
+      : skillEntries.length > 12
+        ? `${topSkills} 等共 ${skillEntries.length} 项`
+        : topSkills;
+
+  cpi.reply(
+    `📋 调查员属性摘要\n状态：${statusLine} | DB ${derived.db} · 体格 ${derived.build}\n属性：${statsLine}\n主要技能：${skillsLine}`,
+  );
+  return {
+    status: data.status,
+    stats: data.stats,
+    derived,
+    skills: data.skills,
+  };
+}
+
+export interface GrowthInput {
+  roomCharacterId?: string;
+  expectedRevision?: string;
+  skill: string;
+  target?: number;
+}
+
+export function describeGrowth(input: GrowthInput): string {
+  if (!input || typeof input.skill !== "string" || !input.skill.trim()) {
+    throw new Error("missing skill");
+  }
+  return `发起「${input.skill.trim()}」幕间成长检定`.slice(0, 500);
+}
+
+export function growth(input: GrowthInput, cpi: PluginCpi) {
+  if (!input || typeof input.skill !== "string" || !input.skill.trim()) {
+    throw new Error("invalid growth input");
+  }
+  const rawSkill = input.skill.trim();
+  const mapped = ABILITY_ALIASES[rawSkill.toLowerCase()] ?? ABILITY_ALIASES[rawSkill] ?? rawSkill;
+  if (!mapped || mapped.length > 64) {
+    throw new Error(`非法技能名称: ${rawSkill}`);
+  }
+
+  let card: ReturnType<PluginCpi["readCharacter"]> | undefined;
+  let data: Coc7CharacterData | undefined;
+  let display = STAT_LABELS[mapped] ?? mapped;
+  let currentVal: number | undefined = typeof input.target === "number" ? input.target : undefined;
+
+  if (input.roomCharacterId) {
+    card = cpi.readCharacter(input.roomCharacterId);
+    data = normalizeCardData(card.data);
+    const resolved = resolveCharacterField(data, rawSkill);
+    display = resolved.display;
+    if (currentVal === undefined) {
+      currentVal = resolved.value;
+    }
+  }
+
+  if (currentVal === undefined || !Number.isInteger(currentVal) || currentVal < 0 || currentVal > 999) {
+    throw new Error(`未找到「${display}」数值，请绑定调查员卡或显式指定当前技能值`);
+  }
+
+  const checkRoll = cpi.roll(100);
+  const success = checkRoll > currentVal || checkRoll > 95;
+  if (!success) {
+    const failNote = `${display} 保持 ${currentVal}`;
+    const neutralFact = `📈 「${display}」幕间成长检定：D100=${checkRoll} / ${currentVal} → 【成长失败】，${failNote}`;
+    replyWithCopywriting(cpi, neutralFact, "成长_失败", "失败");
+    return {
+      skill: display,
+      roll: checkRoll,
+      previousValue: currentVal,
+      success: false,
+      gain: 0,
+      nextValue: currentVal,
+      persisted: false,
+    };
+  }
+
+  const gain = cpi.roll(10);
+  const nextVal = Math.min(99, currentVal + gain);
+  let persisted = false;
+
+  if (card && data && cpi.canWriteShared()) {
+    const nextData: Coc7CharacterData = {
+      ...data,
+      stats: { ...data.stats },
+      status: { ...data.status },
+      skills: { ...data.skills },
+    };
+    if (STAT_KEYS.includes(mapped as keyof Coc7Stats)) {
+      nextData.stats[mapped as keyof Coc7Stats] = nextVal;
+    } else if (STATUS_KEYS.includes(mapped as keyof Coc7Status)) {
+      nextData.status[mapped as keyof Coc7Status] = nextVal;
+    } else {
+      nextData.skills[mapped] = nextVal;
+    }
+    if (!validate(nextData)) {
+      throw new Error("角色卡数据超出合法边界");
+    }
+    cpi.writeCharacter(card.roomCharacterId, input.expectedRevision ?? card.revision, nextData);
+    persisted = true;
+  }
+
+  const capNote = currentVal + gain > 99 ? "（上限 99）" : "";
+  const stateNote = persisted
+    ? `${display}：${currentVal} → ${nextVal}${capNote}`
+    : card && !cpi.canWriteShared()
+      ? `应成长至 ${nextVal}${capNote}（秘密帷幕下未自动改写公开角色卡）`
+      : `预期新值：${nextVal}${capNote}`;
+
+  const neutralFact = `📈 「${display}」幕间成长检定：D100=${checkRoll} / ${currentVal} → 【成长成功】，成长 1D10=${gain} · ${stateNote}`;
+  replyWithCopywriting(cpi, neutralFact, "成长_成功", "成功");
+  return {
+    skill: display,
+    roll: checkRoll,
+    previousValue: currentVal,
+    success: true,
+    gain,
+    nextValue: nextVal,
+    persisted,
+  };
+}
+
+export interface MadnessEntry {
+  name: string;
+  detail: string;
+}
+
+export const TEMPORARY_MADNESS_TABLE: readonly MadnessEntry[] = [
+  { name: "失忆", detail: "调查员只记得最后身处的安全地点，却没有任何来到这里的记忆。" },
+  { name: "假性残疾", detail: "调查员陷入心理性的失明、失聪或躯体缺失感之中。" },
+  { name: "暴力倾向", detail: "调查员陷入六亲不认的暴力行为，对周围的敌人与友方进行无差别攻击。" },
+  { name: "偏执", detail: "调查员陷入严重的偏执妄想，认为所有人都在与自己为敌、窥视或背叛自己。" },
+  { name: "人际依赖", detail: "调查员将身旁的某人误认为背景中的重要之人，并执着地维持这份关系。" },
+  { name: "昏厥", detail: "调查员当场昏倒，需要等待持续时间结束后才能苏醒。" },
+  { name: "逃避行为", detail: "调查员会不顾一切地试图逃离当前位置，甚至抛下同伴独自撤离。" },
+  { name: "歇斯底里", detail: "调查员陷入失控的大笑、哭泣、嘶吼或惊恐等极端情绪表现。" },
+  { name: "恐惧", detail: "调查员获得一项新的恐惧症状（掷 1D100 或由守秘人指定），即便恐惧源并不存在也会深信不疑。" },
+  { name: "躁狂", detail: "调查员获得一项新的躁狂症状（掷 1D100 或由守秘人指定），并完全沉溺其中。" },
+];
+
+export const SUMMARY_MADNESS_TABLE: readonly MadnessEntry[] = [
+  { name: "失忆", detail: "回过神来，调查员发现自己身处陌生之地并忘记了自己是谁，记忆会随时间逐渐恢复。" },
+  { name: "被窃", detail: "恢复清醒后发现自己被盗，身体毫发无损；若有珍贵物品需做幸运检定，其余贵重财物自动丢失。" },
+  { name: "遍体鳞伤", detail: "恢复清醒后浑身布满拳痕与瘀伤，生命值降至疯狂前的一半（不造成重伤），随身物品未被盗窃。" },
+  { name: "暴力倾向", detail: "陷入强烈的暴力与破坏欲，对何人何物施暴及后果由守秘人决定，回过神时可能毫无记忆。" },
+  { name: "极端信念", detail: "调查员以极端、疯狂且外显的方式去践行其背景中的思想与信念。" },
+  { name: "重要之人", detail: "调查员在这段时间里不顾一切地试图接近背景中的重要之人，并为其采取极端行动。" },
+  { name: "被收容", detail: "调查员在精神病院病房或警察局牢房中恢复清醒，并逐渐回想起导致自己被关押的缘由。" },
+  { name: "逃避行为", detail: "恢复清醒时已身处遥远之地，可能迷失在荒野中，或正坐在开往陌生目的地的列车与长途车上。" },
+  { name: "恐惧", detail: "患上新的恐惧症状（掷 1D100 或由守秘人指定），清醒后开始不惜代价避开恐惧源。" },
+  { name: "躁狂", detail: "患上新的躁狂症状（掷 1D100 或由守秘人指定），并在此次疯狂发作中完全沉浸于该症状。" },
+];
+
+export interface MadnessInput {
+  kind: "temporary" | "summary";
+}
+
+export function describeMadness(input: MadnessInput): string {
+  if (!input || (input.kind !== "temporary" && input.kind !== "summary")) {
+    throw new Error("invalid madness input");
+  }
+  return input.kind === "temporary" ? "抽取临时/即时疯狂症状（.ti）" : "抽取总结疯狂症状（.li）";
+}
+
+export function madness(input: MadnessInput, cpi: PluginCpi) {
+  if (!input || (input.kind !== "temporary" && input.kind !== "summary")) {
+    throw new Error("invalid madness input");
+  }
+  const roll = Math.max(1, Math.min(10, cpi.roll(10)));
+  const duration = Math.max(1, Math.min(10, cpi.roll(10)));
+  const isTemp = input.kind === "temporary";
+  const table = isTemp ? TEMPORARY_MADNESS_TABLE : SUMMARY_MADNESS_TABLE;
+  const entry = table[roll - 1];
+  const unit = isTemp ? "轮" : "小时";
+  const title = isTemp ? "即时疯狂症状（.ti）" : "总结疯狂症状（.li）";
+  const durLabel = isTemp ? `持续 1D10=${duration} 轮` : `略过 1D10=${duration} 小时`;
+
+  const neutralFact = `🌀 ${title}：1D10=${roll}【${entry.name}】 · ${durLabel}\n${entry.detail}`;
+  replyWithCopywriting(cpi, neutralFact, isTemp ? "疯狂_临时" : "疯狂_总结", "疯狂");
+  return {
+    kind: input.kind,
+    roll,
+    name: entry.name,
+    detail: entry.detail,
+    duration,
+    unit,
+  };
+}
+
+export interface SetCocRuleInput {
+  cocRule: number;
+  expectedRevision?: string;
+}
+
+export function describeSetCocRule(input: SetCocRuleInput): string {
+  if (!input || !isBoundedInt(input.cocRule, 0, 5)) {
+    throw new Error("房规编号须为 0..5 的整数");
+  }
+  return `切换当前空间 CoC7 房规为规则 ${input.cocRule}`.slice(0, 500);
+}
+
+export function setCocRule(input: SetCocRuleInput, cpi: PluginCpi) {
+  if (!input || !isBoundedInt(input.cocRule, 0, 5)) {
+    throw new Error("房规编号须为 0..5 的整数");
+  }
+  if (!cpi.canWriteShared()) {
+    throw new Error("秘密受众下不能修改空间房规");
+  }
+  if (typeof cpi.writeSpaceState !== "function") {
+    throw new Error("当前宿主不支持空间房规持久化");
+  }
+  const cur = readSpaceCocRule(cpi);
+  cpi.writeSpaceState(COC_RULE_STATE_KEY, { cocRule: input.cocRule }, input.expectedRevision ?? cur.revision);
+  const label = COC_RULE_LABELS[input.cocRule] ?? `规则 ${input.cocRule}`;
+  replyWithCopywriting(cpi, `⚙️ 已将当前空间 CoC7 房规切换为【规则 ${input.cocRule}】：${label}`, null);
+  return {
+    cocRule: input.cocRule,
+    label,
+  };
 }
 
 function mergeStChange(prev: StChange | undefined, next: StChange): StChange {
@@ -728,20 +1216,58 @@ function extractRollExprAndReason(raw: string): { expr: string; reason?: string 
 export function parse(
   rawText: string,
   ctx?: ParseContext,
-): { targetAction: string; structuredInput: unknown } | null {
+): ParseResult | null {
   if (typeof rawText !== "string") return null;
   const trimmed = rawText.trim();
   if (!trimmed.startsWith(".") && !trimmed.startsWith("。")) return null;
   const body = trimmed.slice(1).trim();
   if (!body) return null;
 
-  const roomCharacterId = ctx && ctx.roomCharacterId ? ctx.roomCharacterId : undefined;
+  const mentionedCharacterId =
+    ctx && Array.isArray(ctx.mentionedRoomCharacterIds)
+      ? ctx.mentionedRoomCharacterIds.find((id) => typeof id === "string" && id.trim().length > 0)?.trim()
+      : undefined;
+  const selfCharacterId =
+    ctx && typeof ctx.roomCharacterId === "string" && ctx.roomCharacterId.trim().length > 0
+      ? ctx.roomCharacterId.trim()
+      : undefined;
+  const roomCharacterId = mentionedCharacterId ?? selfCharacterId;
 
-  // 1. .sc <success>/<fail>
+  // 0. .setcoc <0-5> 房间房规切换
+  if (/^setcoc(?:\s|$|\d)/i.test(body)) {
+    const rest = body.slice(6).trim();
+    if (!/^\d+$/.test(rest)) {
+      throw new Error("格式示例：.setcoc 0..5（0=规则书，1=不满50出1/满50出1-5，2=常用房规，3=极端房规，4=困难房规，5=极限房规）");
+    }
+    const cocRule = parseInt(rest, 10);
+    if (cocRule < 0 || cocRule > 5) {
+      throw new Error("房规编号须为 0..5 的整数（例如 .setcoc 0 或 .setcoc 2）");
+    }
+    return {
+      targetAction: "coc7.setCocRule",
+      structuredInput: { cocRule },
+    };
+  }
+
+  // 1. .ti / .li 疯狂症状表
+  if (/^ti$/i.test(body)) {
+    return {
+      targetAction: "coc7.madness",
+      structuredInput: { kind: "temporary" },
+    };
+  }
+  if (/^li$/i.test(body)) {
+    return {
+      targetAction: "coc7.madness",
+      structuredInput: { kind: "summary" },
+    };
+  }
+
+  // 2. .sc <success>/<fail>
   const scMatch = body.match(/^sc(?:\s+|(?=\d))([^\s/]+)\/([^\s/]+)$/i);
   if (scMatch) {
     if (!roomCharacterId) {
-      throw new Error("执行 .sc 理智检定前请先切换为调查员发言身份");
+      throw new Error("执行 .sc 理智检定前请先切换为调查员发言身份或 @目标角色");
     }
     return {
       targetAction: "coc7.sanCheck",
@@ -753,10 +1279,23 @@ export function parse(
     };
   }
 
-  // 2. .st 力量70 侦查+5 hp-2
+  // 3. .st show [属性/技能]
+  const stShowMatch = body.match(/^st\s+show(?:\s+(.+))?$/i);
+  if (stShowMatch) {
+    if (!roomCharacterId) {
+      throw new Error("执行 .st show 查看属性前请先切换为调查员发言身份或 @目标角色");
+    }
+    const field = stShowMatch[1]?.trim();
+    return {
+      targetAction: "coc7.stShow",
+      structuredInput: field ? { roomCharacterId, field } : { roomCharacterId },
+    };
+  }
+
+  // 4. .st 力量70 侦查+5 hp-2
   if (/^st(?:\s|$|[^\da-zA-Z])/i.test(body)) {
     if (!roomCharacterId) {
-      throw new Error("执行 .st 修改属性前请先切换为调查员发言身份");
+      throw new Error("执行 .st 修改属性前请先切换为调查员发言身份或 @目标角色");
     }
     const rest = body.slice(2).replace(/\s+/g, "");
     const changes: Record<string, StChange> = {};
@@ -786,18 +1325,61 @@ export function parse(
     };
   }
 
-  // 3. .ra / .rc（支持 2b/b2、2p/p2、b/p）
-  const checkMatch = body.match(/^(r[ca])(?:([bp])(\d*)|(\d+)([bp]))?(?:\s+(.+)|([^\s\da-zA-Z].*))$/i);
-  if (checkMatch) {
-    let bp = 0;
-    if (checkMatch[2]) {
-      const n = checkMatch[3] ? parseInt(checkMatch[3], 10) : 1;
-      bp += checkMatch[2].toLowerCase() === "b" ? n : -n;
-    } else if (checkMatch[4]) {
-      const n = parseInt(checkMatch[4], 10);
-      bp += checkMatch[5].toLowerCase() === "b" ? n : -n;
+  // 5. .en <技能名> [自定义值]
+  const enMatch = body.match(/^en(?:\s+(.+)|([^\s\da-zA-Z].*))$/i);
+  if (enMatch) {
+    const restArgs = (enMatch[1] ?? enMatch[2] ?? "").trim();
+    const tokens = restArgs.split(/\s+/).filter(Boolean);
+    let skill = "";
+    let target: number | undefined;
+
+    for (const tok of tokens) {
+      const skillVal = tok.match(/^([^\d+-]+)(\d+)$/);
+      if (skillVal && !skill) {
+        skill = skillVal[1];
+        target = parseInt(skillVal[2], 10);
+        continue;
+      }
+      if (/^\d+$/.test(tok)) {
+        target = parseInt(tok, 10);
+        continue;
+      }
+      if (!skill) {
+        skill = tok;
+      }
     }
-    const restArgs = (checkMatch[6] ?? checkMatch[7] ?? "").trim();
+
+    if (!skill) {
+      throw new Error("格式示例：.en 侦查 或 .en 侦查 60");
+    }
+    if (!roomCharacterId && target === undefined) {
+      throw new Error("未选择调查员发言身份时，请指定当前技能值（如 .en 侦查 60）");
+    }
+    const structuredInput: GrowthInput = { skill };
+    if (roomCharacterId !== undefined) structuredInput.roomCharacterId = roomCharacterId;
+    if (target !== undefined) structuredInput.target = target;
+    return {
+      targetAction: "coc7.growth",
+      structuredInput,
+    };
+  }
+  if (/^en$/i.test(body)) {
+    throw new Error("格式示例：.en 侦查 或 .en 侦查 60");
+  }
+
+  // 6. .ra / .rc / .rah / .rch（支持 2b/b2、2p/p2、b/p 与暗骰钩子）
+  const checkMatch = body.match(/^(r[ca])(h)?(?:([bp])(\d*)|(\d+)([bp]))?(?:\s+(.+)|([^\s\da-zA-Z].*))$/i);
+  if (checkMatch) {
+    const isHidden = Boolean(checkMatch[2]);
+    let bp = 0;
+    if (checkMatch[3]) {
+      const n = checkMatch[4] ? parseInt(checkMatch[4], 10) : 1;
+      bp += checkMatch[3].toLowerCase() === "b" ? n : -n;
+    } else if (checkMatch[5]) {
+      const n = parseInt(checkMatch[5], 10);
+      bp += checkMatch[6].toLowerCase() === "b" ? n : -n;
+    }
+    const restArgs = (checkMatch[7] ?? checkMatch[8] ?? "").trim();
     const tokens = restArgs.split(/\s+/);
     let skill = "";
     let target: number | undefined;
@@ -845,16 +1427,52 @@ export function parse(
     if (target !== undefined) structuredInput.target = target;
     if (bonus !== 0) structuredInput.bonus = bonus;
     if (bp !== 0) structuredInput.bp = bp;
-    return {
+    const result: ParseResult = {
       targetAction: "coc7.check",
       structuredInput,
     };
+    if (isHidden) {
+      result.narrowAudience = "self_and_kp";
+    }
+    return result;
   }
-  if (/^r[ca](?:[bp]\d*|\d+[bp])?$/i.test(body)) {
+  if (/^r[ca]h?(?:[bp]\d*|\d+[bp])?$/i.test(body)) {
     throw new Error("格式示例：.ra 侦查 或 .ra 侦查 60");
   }
 
-  // 4. .r / .rd（不含 .rh；暗骰统一由宿主帷幕控制）
+  // 7. .rh 暗骰掷骰（仅本人与 KP 可见）
+  if (/^rh$/i.test(body)) {
+    return {
+      targetAction: "coc7.roll",
+      structuredInput: { expr: "1d100" },
+      narrowAudience: "self_and_kp",
+    };
+  }
+  const rhSpaced = body.match(/^rh\s+(.*)$/i);
+  if (rhSpaced) {
+    return {
+      targetAction: "coc7.roll",
+      structuredInput: extractRollExprAndReason(rhSpaced[1].trim()),
+      narrowAudience: "self_and_kp",
+    };
+  }
+  if (/^rh/i.test(body)) {
+    const rest = body.slice(2);
+    const firstMapped = FULLWIDTH_MAP[rest[0]] ?? rest[0];
+    const secondMapped = rest.length > 1 ? (FULLWIDTH_MAP[rest[1]] ?? rest[1]) : "";
+    const isNoSpaceDiceStart =
+      /[\d%+(-]/.test(firstMapped) ||
+      (firstMapped === "d" && !isDiceWordContinuation(rest[1] ?? "", secondMapped));
+    if (isNoSpaceDiceStart) {
+      return {
+        targetAction: "coc7.roll",
+        structuredInput: extractRollExprAndReason(rest),
+        narrowAudience: "self_and_kp",
+      };
+    }
+  }
+
+  // 8. .r / .rd 公开掷骰
   if (/^(?:rd|r)$/i.test(body)) {
     return { targetAction: "coc7.roll", structuredInput: { expr: "1d100" } };
   }

@@ -307,12 +307,61 @@ describe("coc7.ts - judgeCheck rules 0..5", () => {
 });
 
 describe("coc7.ts - parse", () => {
-  it("returns null for .rh hidden roll commands so hidden rolls are controlled solely by host audience", () => {
-    assert.equal(coc7.parse(".rh"), null);
-    assert.equal(coc7.parse(".rh 1d100"), null);
-    assert.equal(coc7.parse(".rh1d100"), null);
-    assert.equal(coc7.parse(".rh 侦查"), null);
-    assert.equal(coc7.parse("。rh 2d6"), null);
+  it("parses .rh / .rch / .rah hidden roll commands with narrowAudience self_and_kp", () => {
+    assert.deepEqual(coc7.parse(".rh"), {
+      targetAction: "coc7.roll",
+      structuredInput: { expr: "1d100" },
+      narrowAudience: "self_and_kp",
+    });
+    assert.deepEqual(coc7.parse(".rh 1d100"), {
+      targetAction: "coc7.roll",
+      structuredInput: { expr: "1d100" },
+      narrowAudience: "self_and_kp",
+    });
+    assert.deepEqual(coc7.parse(".rh1d100"), {
+      targetAction: "coc7.roll",
+      structuredInput: { expr: "1d100" },
+      narrowAudience: "self_and_kp",
+    });
+    assert.deepEqual(coc7.parse(".rh 侦查"), {
+      targetAction: "coc7.roll",
+      structuredInput: { expr: "1d100", reason: "侦查" },
+      narrowAudience: "self_and_kp",
+    });
+    assert.deepEqual(coc7.parse("。rh 2d6 暗骰伤害"), {
+      targetAction: "coc7.roll",
+      structuredInput: { expr: "2d6", reason: "暗骰伤害" },
+      narrowAudience: "self_and_kp",
+    });
+    assert.equal(coc7.parse(".rhello"), null);
+
+    const ctx = { roomCharacterId: "rc-1" };
+    assert.deepEqual(coc7.parse(".rch 侦查", ctx), {
+      targetAction: "coc7.check",
+      structuredInput: { roomCharacterId: "rc-1", skill: "侦查" },
+      narrowAudience: "self_and_kp",
+    });
+    assert.deepEqual(coc7.parse(".rah b 聆听", ctx), {
+      targetAction: "coc7.check",
+      structuredInput: { roomCharacterId: "rc-1", skill: "聆听", bp: 1 },
+      narrowAudience: "self_and_kp",
+    });
+    assert.deepEqual(coc7.parse(".rch p2 闪避 55", ctx), {
+      targetAction: "coc7.check",
+      structuredInput: { roomCharacterId: "rc-1", skill: "闪避", target: 55, bp: -2 },
+      narrowAudience: "self_and_kp",
+    });
+    assert.deepEqual(coc7.parse(".rah2b 侦查+10", ctx), {
+      targetAction: "coc7.check",
+      structuredInput: { roomCharacterId: "rc-1", skill: "侦查", bonus: 10, bp: 2 },
+      narrowAudience: "self_and_kp",
+    });
+    assert.deepEqual(coc7.parse(".rch侦查", ctx), {
+      targetAction: "coc7.check",
+      structuredInput: { roomCharacterId: "rc-1", skill: "侦查" },
+      narrowAudience: "self_and_kp",
+    });
+    assert.throws(() => coc7.parse(".rah", ctx), /格式示例/);
   });
 
   it("parses .r / .rd with no-space expressions and spaced arithmetic prefixes", () => {
@@ -417,6 +466,250 @@ describe("coc7.ts - parse", () => {
         changes: { hp: { op: "set", value: 10 } },
       },
     });
+  });
+
+  it("maps common firearm aliases (手枪/步枪/霰弹枪) in .st, .st show, and .ra", () => {
+    const ctx = { roomCharacterId: "rc-1" };
+
+    assert.equal(coc7.ABILITY_ALIASES["手枪"], "射击(手枪)");
+    assert.equal(coc7.ABILITY_ALIASES["步枪"], "射击(步枪/霰弹枪)");
+    assert.equal(coc7.ABILITY_ALIASES["霰弹枪"], "射击(步枪/霰弹枪)");
+
+    const parsedSet = coc7.parse(".st 手枪60 步枪55 霰弹枪+5", ctx);
+    assert.deepEqual(parsedSet, {
+      targetAction: "coc7.st",
+      structuredInput: {
+        roomCharacterId: "rc-1",
+        changes: {
+          "射击(手枪)": { op: "set", value: 60 },
+          "射击(步枪/霰弹枪)": { op: "set", value: 60 },
+        },
+      },
+    });
+
+    const mock = makeMockCpi({ rolls: [30, 50] });
+    coc7.st(parsedSet.structuredInput, mock.cpi);
+    assert.equal(mock.getStoredData().skills["射击(手枪)"], 60);
+    assert.equal(mock.getStoredData().skills["射击(步枪/霰弹枪)"], 60);
+
+    const shownPistol = coc7.stShow({ roomCharacterId: "rc-1", field: "手枪" }, mock.cpi);
+    assert.deepEqual(shownPistol, { field: "射击(手枪)", value: 60 });
+
+    const shownShotgun = coc7.stShow({ roomCharacterId: "rc-1", field: "霰弹枪" }, mock.cpi);
+    assert.deepEqual(shownShotgun, { field: "射击(步枪/霰弹枪)", value: 60 });
+
+    const checkedPistol = coc7.check({ roomCharacterId: "rc-1", skill: "手枪" }, mock.cpi);
+    assert.equal(checkedPistol.skill, "射击(手枪)");
+    assert.equal(checkedPistol.target, 60);
+    assert.equal(checkedPistol.success, true);
+
+    const checkedRifle = coc7.check({ roomCharacterId: "rc-1", skill: "步枪" }, mock.cpi);
+    assert.equal(checkedRifle.skill, "射击(步枪/霰弹枪)");
+    assert.equal(checkedRifle.target, 60);
+    assert.equal(checkedRifle.success, true);
+  });
+
+  it("parses .ti, .li, .en, and .st show commands", () => {
+    const ctx = { roomCharacterId: "rc-1" };
+
+    assert.deepEqual(coc7.parse(".ti"), {
+      targetAction: "coc7.madness",
+      structuredInput: { kind: "temporary" },
+    });
+    assert.deepEqual(coc7.parse("。LI"), {
+      targetAction: "coc7.madness",
+      structuredInput: { kind: "summary" },
+    });
+    assert.equal(coc7.parse(".title"), null);
+    assert.equal(coc7.parse(".list"), null);
+
+    assert.deepEqual(coc7.parse(".en 侦查", ctx), {
+      targetAction: "coc7.growth",
+      structuredInput: { roomCharacterId: "rc-1", skill: "侦查" },
+    });
+    assert.deepEqual(coc7.parse(".en 侦查 65"), {
+      targetAction: "coc7.growth",
+      structuredInput: { skill: "侦查", target: 65 },
+    });
+    assert.deepEqual(coc7.parse(".en侦查70", ctx), {
+      targetAction: "coc7.growth",
+      structuredInput: { roomCharacterId: "rc-1", skill: "侦查", target: 70 },
+    });
+    assert.throws(() => coc7.parse(".en", ctx), /格式示例/);
+    assert.throws(() => coc7.parse(".en 侦查"), /指定当前技能值/);
+    assert.equal(coc7.parse(".english"), null);
+
+    assert.deepEqual(coc7.parse(".st show", ctx), {
+      targetAction: "coc7.stShow",
+      structuredInput: { roomCharacterId: "rc-1" },
+    });
+    assert.deepEqual(coc7.parse(".st show 侦查", ctx), {
+      targetAction: "coc7.stShow",
+      structuredInput: { roomCharacterId: "rc-1", field: "侦查" },
+    });
+    assert.throws(() => coc7.parse(".st show"), /调查员发言身份/);
+  });
+
+  it("supports @character proxy rolling via mentionedRoomCharacterIds[0] with fallback to roomCharacterId", () => {
+    const proxyCtx = { roomCharacterId: "rc-self", mentionedRoomCharacterIds: ["rc-npc", "rc-other"] };
+    assert.deepEqual(coc7.parse(".ra 侦查", proxyCtx), {
+      targetAction: "coc7.check",
+      structuredInput: { roomCharacterId: "rc-npc", skill: "侦查" },
+    });
+    assert.deepEqual(coc7.parse(".rc 力量", proxyCtx), {
+      targetAction: "coc7.check",
+      structuredInput: { roomCharacterId: "rc-npc", skill: "力量" },
+    });
+    assert.deepEqual(coc7.parse(".rch b 侦查", proxyCtx), {
+      targetAction: "coc7.check",
+      structuredInput: { roomCharacterId: "rc-npc", skill: "侦查", bp: 1 },
+      narrowAudience: "self_and_kp",
+    });
+    assert.deepEqual(coc7.parse(".sc 0/1d6", proxyCtx), {
+      targetAction: "coc7.sanCheck",
+      structuredInput: { roomCharacterId: "rc-npc", successLoss: "0", failLoss: "1d6" },
+    });
+    assert.deepEqual(coc7.parse(".en 侦查", proxyCtx), {
+      targetAction: "coc7.growth",
+      structuredInput: { roomCharacterId: "rc-npc", skill: "侦查" },
+    });
+    assert.deepEqual(coc7.parse(".st hp-2", proxyCtx), {
+      targetAction: "coc7.st",
+      structuredInput: { roomCharacterId: "rc-npc", changes: { hp: { op: "add", value: -2 } } },
+    });
+    assert.deepEqual(coc7.parse(".st show 侦查", proxyCtx), {
+      targetAction: "coc7.stShow",
+      structuredInput: { roomCharacterId: "rc-npc", field: "侦查" },
+    });
+
+    // KP without own character can proxy-roll via mention alone
+    const kpProxyCtx = { mentionedRoomCharacterIds: ["rc-npc"] };
+    assert.deepEqual(coc7.parse(".ra 侦查", kpProxyCtx), {
+      targetAction: "coc7.check",
+      structuredInput: { roomCharacterId: "rc-npc", skill: "侦查" },
+    });
+
+    // Empty mention list falls back to sender's roomCharacterId
+    const fallbackCtx = { roomCharacterId: "rc-self", mentionedRoomCharacterIds: [] };
+    assert.deepEqual(coc7.parse(".ra 侦查", fallbackCtx), {
+      targetAction: "coc7.check",
+      structuredInput: { roomCharacterId: "rc-self", skill: "侦查" },
+    });
+  });
+});
+
+describe("coc7.ts - madness (.ti / .li), growth (.en), and stShow (.st show)", () => {
+  it("draws deterministic CoC 7th temporary (.ti) and summary (.li) madness symptoms", () => {
+    assert.equal(coc7.TEMPORARY_MADNESS_TABLE.length, 10);
+    assert.equal(coc7.SUMMARY_MADNESS_TABLE.length, 10);
+    assert.match(coc7.describeMadness({ kind: "temporary" }), /临时\/即时疯狂/);
+    assert.match(coc7.describeMadness({ kind: "summary" }), /总结疯狂/);
+
+    const tiMock = makeMockCpi({ rolls: [4, 7] });
+    const tiRes = coc7.madness({ kind: "temporary" }, tiMock.cpi);
+    assert.equal(tiRes.kind, "temporary");
+    assert.equal(tiRes.roll, 4);
+    assert.equal(tiRes.name, "偏执");
+    assert.equal(tiRes.duration, 7);
+    assert.equal(tiRes.unit, "轮");
+    assert.match(tiMock.replies[0], /即时疯狂症状.*1D10=4【偏执】.*持续 1D10=7 轮/);
+
+    const liMock = makeMockCpi({ rolls: [7, 3] });
+    const liRes = coc7.madness({ kind: "summary" }, liMock.cpi);
+    assert.equal(liRes.kind, "summary");
+    assert.equal(liRes.roll, 7);
+    assert.equal(liRes.name, "被收容");
+    assert.equal(liRes.duration, 3);
+    assert.equal(liRes.unit, "小时");
+    assert.match(liMock.replies[0], /总结疯狂症状.*1D10=7【被收容】.*略过 1D10=3 小时/);
+  });
+
+  it("handles .en growth success, >95 rule, cap at 99, failure, and secret mode without writing", () => {
+    assert.match(coc7.describeGrowth({ skill: "侦查" }), /侦查.*幕间成长/);
+
+    // Growth success (roll 75 > skill 70) -> gain 6 -> 76, persisted with CAS revision
+    const okMock = makeMockCpi({ revision: "4", rolls: [75, 6] });
+    const okRes = coc7.growth({ roomCharacterId: "rc-1", expectedRevision: "4", skill: "侦查" }, okMock.cpi);
+    assert.equal(okRes.success, true);
+    assert.equal(okRes.roll, 75);
+    assert.equal(okRes.gain, 6);
+    assert.equal(okRes.nextValue, 76);
+    assert.equal(okRes.persisted, true);
+    assert.equal(okMock.writes.length, 1);
+    assert.equal(okMock.writes[0].expectedRevision, "4");
+    assert.equal(okMock.getStoredData().skills["侦查"], 76);
+    assert.match(okMock.replies[0], /成长成功.*70 → 76/);
+
+    // Growth success via >95 rule and capped at 99 (skill 96, roll 96 > 95, gain 8 -> 99)
+    const capMock = makeMockCpi({
+      revision: "2",
+      data: makeFullCard({ skills: { 侦查: 96 } }),
+      rolls: [96, 8],
+    });
+    const capRes = coc7.growth({ roomCharacterId: "rc-1", skill: "侦查" }, capMock.cpi);
+    assert.equal(capRes.success, true);
+    assert.equal(capRes.nextValue, 99);
+    assert.equal(capRes.persisted, true);
+    assert.equal(capMock.writes[0].expectedRevision, "2");
+    assert.equal(capMock.getStoredData().skills["侦查"], 99);
+    assert.match(capMock.replies[0], /上限 99/);
+
+    // Growth failure (roll 70 <= 70 and <= 95) -> does not write
+    const failMock = makeMockCpi({ rolls: [70, 9] });
+    const failRes = coc7.growth({ roomCharacterId: "rc-1", skill: "侦查" }, failMock.cpi);
+    assert.equal(failRes.success, false);
+    assert.equal(failRes.gain, 0);
+    assert.equal(failRes.nextValue, 70);
+    assert.equal(failRes.persisted, false);
+    assert.equal(failMock.writes.length, 0);
+    assert.match(failMock.replies[0], /成长失败.*保持 70/);
+
+    // Secret mode: canWriteShared() === false -> succeeds without mutating shared card
+    const secretMock = makeMockCpi({ canWriteShared: false, rolls: [88, 5] });
+    const secretRes = coc7.growth({ roomCharacterId: "rc-1", skill: "侦查" }, secretMock.cpi);
+    assert.equal(secretRes.success, true);
+    assert.equal(secretRes.nextValue, 75);
+    assert.equal(secretRes.persisted, false);
+    assert.equal(secretMock.writes.length, 0);
+    assert.equal(secretMock.getStoredData().skills["侦查"], 70);
+    assert.match(secretMock.replies[0], /秘密帷幕下未自动改写/);
+
+    // Custom target without roomCharacterId
+    const customMock = makeMockCpi({ rolls: [80, 4] });
+    const customRes = coc7.growth({ skill: "聆听", target: 50 }, customMock.cpi);
+    assert.equal(customRes.success, true);
+    assert.equal(customRes.nextValue, 54);
+    assert.equal(customRes.persisted, false);
+    assert.equal(customMock.writes.length, 0);
+  });
+
+  it("displays full summary and single field via .st show (including under secret mode)", () => {
+    assert.match(coc7.describeStShow({ roomCharacterId: "rc-1" }), /属性摘要/);
+    assert.match(coc7.describeStShow({ roomCharacterId: "rc-1", field: "侦查" }), /侦查/);
+
+    const mock = makeMockCpi({ canWriteShared: false });
+    const summary = coc7.stShow({ roomCharacterId: "rc-1" }, mock.cpi);
+    assert.equal(summary.derived.db, "+1d4");
+    assert.equal(summary.derived.build, 1);
+    assert.match(mock.replies[0], /HP 12\/12/);
+    assert.match(mock.replies[0], /MP 13\/13/);
+    assert.match(mock.replies[0], /SAN 65\/99/);
+    assert.match(mock.replies[0], /力量60/);
+    assert.match(mock.replies[0], /DB \+1d4 · 体格 1/);
+    assert.match(mock.replies[0], /侦查70/);
+
+    const oneSkill = coc7.stShow({ roomCharacterId: "rc-1", field: "侦查" }, mock.cpi);
+    assert.deepEqual(oneSkill, { field: "侦查", value: 70 });
+    assert.match(mock.replies[1], /侦查：70（困难 35 \/ 极难 14）/);
+
+    const hpField = coc7.stShow({ roomCharacterId: "rc-1", field: "hp" }, mock.cpi);
+    assert.deepEqual(hpField, { field: "HP", value: 12 });
+    assert.match(mock.replies[2], /HP：12 \/ 12/);
+
+    const dbField = coc7.stShow({ roomCharacterId: "rc-1", field: "db" }, mock.cpi);
+    assert.deepEqual(dbField, { field: "DB", value: "+1d4" });
+
+    assert.throws(() => coc7.stShow({ roomCharacterId: "rc-1", field: "不存在的技能" }, mock.cpi), /未找到/);
   });
 });
 
@@ -531,15 +824,99 @@ describe("coc7.ts - st clamping, validation & revision passthrough", () => {
   });
 });
 
-describe("build artifact & window contract sanity", () => {
-  it("verifies window files remove debug retryBtn and handle close error", () => {
+describe("build artifact, manifest & window contract sanity", () => {
+  it("verifies manifest.json actions, copywritingKeys, and complete commands metadata", () => {
+    const manifest = JSON.parse(readFileSync(path.join(rootDir, "manifest.json"), "utf8"));
+    assert.match(manifest.implementationVersion, /^\d+\.\d+\.\d+$/);
+    assert.equal(manifest.capabilities.includes("roomState.read"), true);
+    assert.equal(manifest.capabilities.includes("roomState.write"), true);
+    assert.equal(manifest.capabilities.includes("spaceState.read"), true);
+    assert.equal(manifest.capabilities.includes("spaceState.write"), true);
+    const actionNames = new Set(manifest.actions.map((a) => a.name));
+    for (const expectedAction of [
+      "coc7.roll",
+      "coc7.check",
+      "coc7.sanCheck",
+      "coc7.st",
+      "coc7.stShow",
+      "coc7.growth",
+      "coc7.madness",
+      "coc7.setCocRule",
+    ]) {
+      assert.equal(actionNames.has(expectedAction), true, `missing action ${expectedAction}`);
+    }
+    assert.equal(actionNames.has("coc7.configureDiceMaid"), false);
+
+    const queryNames = new Set(manifest.queries.map((q) => q.name));
+    assert.equal(queryNames.has("coc7.character"), true);
+    assert.equal(queryNames.has("coc7.getDiceMaid"), false);
+
+    assert.equal(Array.isArray(manifest.copywritingKeys), true);
+    const cwKeys = new Set(manifest.copywritingKeys.map((k) => k.key));
+    for (const expectedKey of [
+      "大成功",
+      "极难成功",
+      "困难成功",
+      "常规成功",
+      "失败",
+      "大失败",
+      "理智检定_大成功",
+      "理智检定_成功",
+      "理智检定_失败",
+      "理智检定_大失败",
+      "疯狂_临时",
+      "疯狂_总结",
+      "成长_成功",
+      "成长_失败",
+      "掷骰",
+    ]) {
+      assert.equal(cwKeys.has(expectedKey), true, `missing copywritingKey ${expectedKey}`);
+    }
+
+    assert.equal(Array.isArray(manifest.commands), true);
+    const coveredTokens = new Set();
+    for (const cmd of manifest.commands) {
+      assert.equal(typeof cmd.name, "string");
+      assert.equal(typeof cmd.summary, "string");
+      assert.equal(typeof cmd.usage, "string");
+      assert.equal(Array.isArray(cmd.examples) && cmd.examples.length > 0, true);
+      assert.equal(actionNames.has(cmd.action), true, `command ${cmd.name} references unknown action ${cmd.action}`);
+      coveredTokens.add(cmd.name);
+      if (Array.isArray(cmd.aliases)) {
+        for (const alias of cmd.aliases) coveredTokens.add(alias);
+      }
+    }
+    for (const expectedCmd of [".r", ".rd", ".rh", ".ra", ".rc", ".rah", ".rch", ".sc", ".st", ".st show", ".en", ".ti", ".li", ".setcoc"]) {
+      assert.equal(coveredTokens.has(expectedCmd), true, `missing command metadata for ${expectedCmd}`);
+    }
+  });
+
+  it("verifies window files support 4-tier audience, madness shortcuts, skill growth, and keep bridge invariants", () => {
     const html = readFileSync(path.join(rootDir, "window/index.html"), "utf8");
     const js = readFileSync(path.join(rootDir, "window/index.js"), "utf8");
     assert.equal(html.includes("retryBtn"), false);
     assert.equal(js.includes("retryBtn"), false);
     assert.equal(js.includes("submitting"), true);
     assert.equal(js.includes("revision_conflict"), true);
+    assert.equal(js.includes("bridge.focusCharacter"), true);
+    assert.equal(js.includes("focusCharacterId"), true);
     assert.match(js, /call\('close'\)\.catch/);
+
+    // 4-tier audience selector + member picker
+    assert.equal(html.includes('value="room"'), true);
+    assert.equal(html.includes('value="self_and_kp"'), true);
+    assert.equal(html.includes('value="kp"'), true);
+    assert.equal(html.includes('value="members"'), true);
+    assert.equal(html.includes("whisperMembersBox"), true);
+    assert.equal(js.includes("viewerUserId"), true);
+    assert.equal(js.includes("context.view.members"), true);
+
+    // Madness shortcuts & skill growth button
+    assert.equal(html.includes('data-madness="temporary"'), true);
+    assert.equal(html.includes('data-madness="summary"'), true);
+    assert.equal(js.includes("coc7.madness"), true);
+    assert.equal(js.includes("coc7.growth"), true);
+    assert.equal(js.includes("skill-en-btn"), true);
   });
 
   it("verifies dist/plugin.js IIFE global plugin contract and clean dist/ when built", () => {
@@ -563,10 +940,274 @@ describe("build artifact & window contract sanity", () => {
       "sanCheck",
       "describeSt",
       "st",
+      "describeStShow",
+      "stShow",
+      "describeGrowth",
+      "growth",
+      "describeMadness",
+      "madness",
+      "describeSetCocRule",
+      "setCocRule",
     ]) {
       assert.equal(typeof sandbox.plugin[fn], "function", `missing export ${fn}`);
     }
     assert.equal(sandbox.plugin.validate({}), true);
-    assert.equal(sandbox.plugin.parse(".rh 1d100"), null);
+    assert.deepEqual(JSON.parse(JSON.stringify(sandbox.plugin.parse(".rh 1d100"))), {
+      targetAction: "coc7.roll",
+      structuredInput: { expr: "1d100" },
+      narrowAudience: "self_and_kp",
+    });
+  });
+});
+
+describe("coc7.ts - Dice Maid copywriting cards, weighted lines, #tag# extraction & space .setcoc", () => {
+  function makeSpaceAndBotCpi({
+    revision = "1",
+    data = makeFullCard(),
+    rolls = [],
+    canWriteShared = true,
+    spaceState = null,
+    spaceStateRev = "0",
+    botCard = null,
+  } = {}) {
+    let rollIdx = 0;
+    const writes = [];
+    const spaceStateWrites = [];
+    const rollCalls = [];
+    const replies = [];
+    let storedData = data;
+    let storedSpaceState = spaceState;
+    let storedSpaceRev = spaceStateRev;
+
+    return {
+      writes,
+      spaceStateWrites,
+      rollCalls,
+      replies,
+      getStoredSpaceState: () => storedSpaceState,
+      cpi: {
+        canWriteShared: () => canWriteShared,
+        readCharacter: (roomCharacterId) => ({
+          roomCharacterId,
+          revision,
+          data: storedData,
+        }),
+        writeCharacter: (roomCharacterId, expectedRevision, nextData) => {
+          writes.push({ roomCharacterId, expectedRevision, data: nextData });
+          storedData = nextData;
+          return true;
+        },
+        readBotCard: () => botCard,
+        readSpaceState: (key) => ({
+          key,
+          revision: storedSpaceRev,
+          data: storedSpaceState,
+        }),
+        writeSpaceState: (key, nextData, expectedRevision) => {
+          spaceStateWrites.push({ key, data: nextData, expectedRevision });
+          storedSpaceState = nextData;
+          storedSpaceRev = String(parseInt(storedSpaceRev, 10) + 1);
+          return { key, revision: storedSpaceRev, data: storedSpaceState };
+        },
+        roll: (sides) => {
+          rollCalls.push(sides);
+          if (rollIdx < rolls.length) {
+            const val = rolls[rollIdx++];
+            return typeof val === "function" ? val(sides) : val;
+          }
+          return Math.min(sides, 1);
+        },
+        reply: (text, avatarLabel) => {
+          replies.push({ text, avatarLabel });
+          return true;
+        },
+      },
+    };
+  }
+
+  it("validates valid and invalid CoC7 dicemaid copywriting cards alongside investigator cards", () => {
+    assert.equal(coc7.validate({ copywriting: {} }), true);
+    assert.equal(
+      coc7.validate({
+        description: "冷淡系月无骰娘",
+        copywriting: {
+          大成功: ["::3::不错嘛。#高兴#", "::1::居然成了？#默认#"],
+          大失败: ["哈哈哈哈！#嘲笑#"],
+        },
+      }),
+      true,
+    );
+    // Reject extra unknown top-level field
+    assert.equal(coc7.validate({ copywriting: {}, extra: 1 }), false);
+    // Reject non-array value
+    assert.equal(coc7.validate({ copywriting: { 大成功: "not-array" } }), false);
+    // Reject empty line or >500 chars
+    assert.equal(coc7.validate({ copywriting: { 大成功: [""] } }), false);
+    assert.equal(coc7.validate({ copywriting: { 大成功: ["a".repeat(501)] } }), false);
+    // Reject >32 lines per key
+    assert.equal(coc7.validate({ copywriting: { 大成功: Array.from({ length: 33 }, () => "x") } }), false);
+    // Reject >64 keys
+    const tooManyKeys = {};
+    for (let i = 0; i < 65; i++) tooManyKeys[`k_${i}`] = ["hi"];
+    assert.equal(coc7.validate({ copywriting: tooManyKeys }), false);
+    // Reject >500 description
+    assert.equal(coc7.validate({ copywriting: {}, description: "d".repeat(501) }), false);
+    assert.equal(coc7.validate({ copywriting: {}, description: 123 }), false);
+  });
+
+  it("parses ::weight:: prefixes and extracts/strips the last #tag#", () => {
+    assert.deepEqual(coc7.parseWeightedLine("普通台词"), { weight: 1, text: "普通台词" });
+    assert.deepEqual(coc7.parseWeightedLine("::5::高权重台词#高兴#"), { weight: 5, text: "高权重台词#高兴#" });
+    assert.deepEqual(coc7.parseWeightedLine("::0::零权重回退为1"), { weight: 1, text: "零权重回退为1" });
+
+    assert.deepEqual(coc7.extractLastTagAndStrip("结果行\n先#高兴#再#嘲笑#结束"), {
+      text: "结果行\n先再结束",
+      tag: "嘲笑",
+    });
+    assert.deepEqual(coc7.extractLastTagAndStrip("只有结果\n#嘲笑#"), {
+      text: "只有结果",
+      tag: "嘲笑",
+    });
+    assert.deepEqual(coc7.extractLastTagAndStrip("没有标签的普通文本"), {
+      text: "没有标签的普通文本",
+    });
+  });
+
+  it("parses .setcoc 0..5 and rejects missing or out-of-range rule numbers", () => {
+    assert.deepEqual(coc7.parse(".setcoc 0"), {
+      targetAction: "coc7.setCocRule",
+      structuredInput: { cocRule: 0 },
+    });
+    assert.deepEqual(coc7.parse("。setcoc 5"), {
+      targetAction: "coc7.setCocRule",
+      structuredInput: { cocRule: 5 },
+    });
+    assert.deepEqual(coc7.parse(".setcoc3"), {
+      targetAction: "coc7.setCocRule",
+      structuredInput: { cocRule: 3 },
+    });
+    assert.throws(() => coc7.parse(".setcoc"), /0\.\.5/);
+    assert.throws(() => coc7.parse(".setcoc 6"), /0\.\.5/);
+    assert.throws(() => coc7.parse(".setcoc abc"), /0\.\.5/);
+    assert.equal(coc7.parse(".setcocfoo"), null);
+  });
+
+  it("persists space-level house rule via readSpaceState/writeSpaceState and applies it to checks", () => {
+    const mock = makeSpaceAndBotCpi({ rolls: [2] });
+    assert.match(coc7.describeSetCocRule({ cocRule: 0 }), /空间.*规则 0/);
+    const setRes = coc7.setCocRule({ cocRule: 0 }, mock.cpi);
+    assert.equal(setRes.cocRule, 0);
+    assert.equal(mock.spaceStateWrites.length, 1);
+    assert.equal(mock.spaceStateWrites[0].key, "rule");
+    assert.equal(mock.spaceStateWrites[0].expectedRevision, "0");
+    assert.deepEqual(mock.getStoredSpaceState(), { cocRule: 0 });
+    assert.equal(mock.replies[0].avatarLabel, undefined);
+
+    // Card has cocRule=2 (where roll 2 on 70 would be critical),
+    // but space setCocRule=0 makes roll 2 an extreme success instead!
+    const chk = coc7.check({ roomCharacterId: "rc-1", skill: "侦查" }, mock.cpi);
+    assert.equal(chk.level, "extreme");
+    assert.equal(mock.replies[1].avatarLabel, "成功");
+
+    // Secret mode cannot mutate space house rule
+    const secretMock = makeSpaceAndBotCpi({ canWriteShared: false });
+    assert.throws(() => coc7.setCocRule({ cocRule: 1 }, secretMock.cpi), /秘密受众/);
+  });
+
+  it("appends weighted flavor copywriting after intact neutral rule facts and lets #tag# override mood", () => {
+    const botCard = {
+      characterId: "dm-card-1",
+      revision: "1",
+      data: {
+        copywriting: {
+          大成功: ["::1::少见的夸奖#高兴#", "::3::天命所归啊！#得意#"],
+          大失败: ["哈哈，惨烈翻车~#嘲笑#"],
+          掷骰: ["::2::月色下的骰子落定了。#默认#", "::1::听见回响了吗？#高兴#"],
+          理智检定_失败: ["理智碎了一地哦~#嘲笑#"],
+          疯狂_临时: ["陷入疯狂的边缘啦。#嘲笑#"],
+          成长_成功: ["学得挺快嘛！#高兴#"],
+        },
+      },
+    };
+
+    // 1. Check critical: d100=1, weighted draw on totalWeight=4 => draw=2 selects "::3::天命所归啊！#得意#"
+    const m1 = makeSpaceAndBotCpi({ botCard, rolls: [1, 2] });
+    coc7.check({ roomCharacterId: "rc-1", skill: "侦查" }, m1.cpi);
+    assert.deepEqual(m1.rollCalls, [100, 4]);
+    assert.equal(m1.replies[0].text, "🎯 「侦查」检定：D100=1 / 70 → 【大成功】\n天命所归啊！");
+    assert.equal(m1.replies[0].avatarLabel, "得意");
+
+    // 2. Check critical with draw=1 selects first line "::1::少见的夸奖#高兴#"
+    const m2 = makeSpaceAndBotCpi({ botCard, rolls: [1, 1] });
+    coc7.check({ roomCharacterId: "rc-1", skill: "侦查" }, m2.cpi);
+    assert.equal(m2.replies[0].text, "🎯 「侦查」检定：D100=1 / 70 → 【大成功】\n少见的夸奖");
+    assert.equal(m2.replies[0].avatarLabel, "高兴");
+
+    // 3. Check fumble (single line -> no extra roll call)
+    const m3 = makeSpaceAndBotCpi({ botCard, rolls: [100] });
+    coc7.check({ roomCharacterId: "rc-1", skill: "侦查" }, m3.cpi);
+    assert.deepEqual(m3.rollCalls, [100]);
+    assert.equal(m3.replies[0].text, "🎯 「侦查」检定：D100=100 / 70 → 【大失败】\n哈哈，惨烈翻车~");
+    assert.equal(m3.replies[0].avatarLabel, "嘲笑");
+
+    // 4. Public roll (.r) appends flavor + strips #tag#
+    const m4 = makeSpaceAndBotCpi({ botCard, rolls: [42, 3] });
+    coc7.roll({ expr: "1d100", reason: "观察" }, m4.cpi);
+    assert.deepEqual(m4.rollCalls, [100, 3]);
+    assert.equal(m4.replies[0].text, "🎲 掷骰 [观察]：1d100 = 42\n听见回响了吗？");
+    assert.equal(m4.replies[0].avatarLabel, "高兴");
+
+    // 5. SanCheck failure appends 理智检定_失败 and overrides fallback mood with #嘲笑#
+    const m5 = makeSpaceAndBotCpi({ botCard, rolls: [80, 6] });
+    coc7.sanCheck({ roomCharacterId: "rc-1", successLoss: "0", failLoss: "1d6" }, m5.cpi);
+    assert.match(m5.replies[0].text, /^🧠 理智检定（0\/1d6）：D100=80\/65 【失败】，理智损失 6 点 · SAN：65 → 59.*\n理智碎了一地哦~$/);
+    assert.equal(m5.replies[0].avatarLabel, "嘲笑");
+
+    // 6. Madness (.ti) & Growth (.en) append flavor while keeping neutral facts intact
+    const m6 = makeSpaceAndBotCpi({ botCard, rolls: [4, 7] });
+    coc7.madness({ kind: "temporary" }, m6.cpi);
+    assert.match(m6.replies[0].text, /^🌀 即时疯狂症状（\.ti）：1D10=4【偏执】 · 持续 1D10=7 轮\n.*\n陷入疯狂的边缘啦。$/);
+    assert.equal(m6.replies[0].avatarLabel, "嘲笑");
+
+    const m7 = makeSpaceAndBotCpi({ botCard, rolls: [90, 5] });
+    coc7.growth({ roomCharacterId: "rc-1", skill: "侦查" }, m7.cpi);
+    assert.match(m7.replies[0].text, /^📈 「侦查」幕间成长检定：D100=90 \/ 70 → 【成长成功】，成长 1D10=5 · 侦查：70 → 75\n学得挺快嘛！$/);
+    assert.equal(m7.replies[0].avatarLabel, "高兴");
+  });
+
+  it("does NOT append flavor copywriting on dark rolls (.rh/.rch), .st, .st show, or .setcoc", () => {
+    const botCard = {
+      characterId: "dm-card-1",
+      revision: "1",
+      data: {
+        copywriting: {
+          掷骰: ["吵闹的普通掷骰台词#高兴#"],
+          大成功: ["吵闹的大成功台词#高兴#"],
+        },
+      },
+    };
+
+    // Dark roll (.rh -> canWriteShared=false)
+    const darkRoll = makeSpaceAndBotCpi({ botCard, canWriteShared: false, rolls: [55] });
+    coc7.roll({ expr: "1d100", reason: "暗中观察" }, darkRoll.cpi);
+    assert.deepEqual(darkRoll.rollCalls, [100]);
+    assert.equal(darkRoll.replies[0].text, "🎲 掷骰 [暗中观察]：1d100 = 55");
+    assert.equal(darkRoll.replies[0].text.includes("吵闹"), false);
+
+    // Dark check (.rch -> canWriteShared=false)
+    const darkCheck = makeSpaceAndBotCpi({ botCard, canWriteShared: false, rolls: [1] });
+    coc7.check({ roomCharacterId: "rc-1", skill: "侦查" }, darkCheck.cpi);
+    assert.deepEqual(darkCheck.rollCalls, [100]);
+    assert.equal(darkCheck.replies[0].text, "🎯 「侦查」检定：D100=1 / 70 → 【大成功】");
+    assert.equal(darkCheck.replies[0].text.includes("吵闹"), false);
+
+    // .st, .st show, .setcoc remain clean
+    const utilMock = makeSpaceAndBotCpi({ botCard });
+    coc7.st({ roomCharacterId: "rc-1", changes: { hp: { op: "add", value: -1 } } }, utilMock.cpi);
+    coc7.stShow({ roomCharacterId: "rc-1", field: "hp" }, utilMock.cpi);
+    coc7.setCocRule({ cocRule: 3 }, utilMock.cpi);
+    assert.equal(utilMock.replies[0].text.includes("\n"), false);
+    assert.equal(utilMock.replies[1].text.includes("\n"), false);
+    assert.equal(utilMock.replies[2].text.includes("\n"), false);
   });
 });

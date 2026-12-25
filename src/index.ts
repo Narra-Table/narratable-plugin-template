@@ -1,6 +1,8 @@
 export {
   validate,
   normalizeCardData,
+  parseWeightedLine,
+  extractLastTagAndStrip,
   parse,
   character,
   describeRoll,
@@ -11,4 +13,12 @@ export {
   sanCheck,
   describeSt,
   st,
+  describeStShow,
+  stShow,
+  describeGrowth,
+  growth,
+  describeMadness,
+  madness,
+  describeSetCocRule,
+  setCocRule,
 } from "./coc7";

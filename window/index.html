@@ -23,8 +23,10 @@
       <label class="field-inline">
         <span>帷幕</span>
         <select id="audienceSelect">
-          <option value="room">全房公开</option>
-          <option value="kp">仅 KP 暗骰</option>
+          <option value="room">公开（全房间）</option>
+          <option value="self_and_kp">暗骰（本人 + KP）</option>
+          <option value="kp">盲骰（仅 KP，本人不可见）</option>
+          <option value="members">指定成员私语</option>
         </select>
       </label>
       <label class="field-inline">
@@ -41,6 +43,10 @@
         <span>修正</span>
         <input id="bonusInput" type="number" value="0" step="5" class="num-sm" />
       </label>
+      <div id="whisperMembersBox" class="members-picker" hidden>
+        <span class="muted">私语成员：</span>
+        <div id="whisperMembersList" class="members-list"></div>
+      </div>
     </section>
 
     <div id="emptyState" class="empty-box" hidden>
@@ -111,6 +117,11 @@
           <input id="scCustom" type="text" value="1/1d4" placeholder="成功/失败 如 1/1d6" />
           <button id="scSubmit" type="button" class="btn-accent">检定</button>
         </div>
+        <div class="madness-row">
+          <span class="muted">疯狂症状快捷抽取</span>
+          <button id="tiBtn" type="button" data-madness="temporary" class="btn-sm">即时疯狂 .ti</button>
+          <button id="liBtn" type="button" data-madness="summary" class="btn-sm">总结疯狂 .li</button>
+        </div>
       </section>
 
       <section class="panel">
@@ -122,7 +133,7 @@
 
       <section class="panel">
         <div class="section-head">
-          <span>调查员技能（点击技能立即检定）</span>
+          <span>调查员技能（点击检定 · 右侧 .en 成长）</span>
           <input id="skillFilter" type="search" placeholder="筛选技能…" class="filter-input" />
         </div>
         <div id="skillsGrid" class="skills-grid"></div>

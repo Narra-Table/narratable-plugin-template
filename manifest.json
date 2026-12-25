@@ -1,6 +1,6 @@
 {
   "pluginId": "coc7",
-  "implementationVersion": "0.1.0",
+  "implementationVersion": "0.2.3",
   "contractVersion": "1",
   "schemaVersion": "1",
   "entry": "plugin.js",
@@ -9,6 +9,10 @@
     "character.read",
     "character.write",
     "random.draw",
+    "roomState.read",
+    "roomState.write",
+    "spaceState.read",
+    "spaceState.write",
     "chat.result"
   ],
   "dependencies": [
@@ -38,6 +42,240 @@
       "handler": "st",
       "requiresLog": true,
       "describe": "describeSt"
+    },
+    {
+      "name": "coc7.stShow",
+      "handler": "stShow",
+      "requiresLog": true,
+      "describe": "describeStShow"
+    },
+    {
+      "name": "coc7.growth",
+      "handler": "growth",
+      "requiresLog": true,
+      "describe": "describeGrowth"
+    },
+    {
+      "name": "coc7.madness",
+      "handler": "madness",
+      "requiresLog": true,
+      "describe": "describeMadness"
+    },
+    {
+      "name": "coc7.setCocRule",
+      "handler": "setCocRule",
+      "requiresLog": true,
+      "describe": "describeSetCocRule"
+    }
+  ],
+  "commands": [
+    {
+      "name": ".r",
+      "aliases": [".rd"],
+      "summary": "公开掷骰",
+      "usage": ".r [表达式] [原因]",
+      "examples": [".r", ".r 2d6+1 伤害", ".rd 1d100"],
+      "action": "coc7.roll"
+    },
+    {
+      "name": ".rh",
+      "summary": "暗骰掷骰（仅本人与 KP 可见）",
+      "usage": ".rh [表达式] [原因]",
+      "examples": [".rh", ".rh 1d100 暗中观察", ".rh 1d6"],
+      "action": "coc7.roll"
+    },
+    {
+      "name": ".ra",
+      "aliases": [".rc"],
+      "summary": "属性或技能检定（支持奖惩骰与修正）",
+      "usage": ".ra [b|p][数量] <属性/技能> [目标值|±修正]",
+      "examples": [".ra 侦查", ".ra b 聆听", ".rc p2 闪避 50", ".ra 力量+10"],
+      "action": "coc7.check"
+    },
+    {
+      "name": ".rah",
+      "aliases": [".rch"],
+      "summary": "暗骰属性或技能检定（仅本人与 KP 可见）",
+      "usage": ".rah [b|p][数量] <属性/技能> [目标值|±修正]",
+      "examples": [".rah 侦查", ".rch b 聆听", ".rah 心理学 60"],
+      "action": "coc7.check"
+    },
+    {
+      "name": ".sc",
+      "summary": "理智检定（公开模式下自动扣减 SAN）",
+      "usage": ".sc <成功损失>/<失败损失>",
+      "examples": [".sc 0/1", ".sc 0/1d3", ".sc 1/1d6"],
+      "action": "coc7.sanCheck"
+    },
+    {
+      "name": ".st",
+      "summary": "录入或修改调查员属性与技能",
+      "usage": ".st <属性/技能><数值|±增减> ...",
+      "examples": [".st hp-2", ".st 侦查75 图书馆+5", ".st 力量60 体质55"],
+      "action": "coc7.st"
+    },
+    {
+      "name": ".st show",
+      "summary": "查看调查员属性摘要或指定数值",
+      "usage": ".st show [属性/技能]",
+      "examples": [".st show", ".st show 侦查", ".st show hp"],
+      "action": "coc7.stShow"
+    },
+    {
+      "name": ".en",
+      "summary": "幕间技能成长检定（公开模式下成功自动写回）",
+      "usage": ".en <技能名> [当前值]",
+      "examples": [".en 侦查", ".en 图书馆使用", ".en 聆听 55"],
+      "action": "coc7.growth"
+    },
+    {
+      "name": ".ti",
+      "summary": "抽取临时/即时疯狂症状（1D10 轮）",
+      "usage": ".ti",
+      "examples": [".ti"],
+      "action": "coc7.madness"
+    },
+    {
+      "name": ".li",
+      "summary": "抽取总结疯狂症状（1D10 小时）",
+      "usage": ".li",
+      "examples": [".li"],
+      "action": "coc7.madness"
+    },
+    {
+      "name": ".setcoc",
+      "summary": "切换当前空间的 CoC7 大成功/大失败房规（0–5）",
+      "usage": ".setcoc <0-5>",
+      "examples": [".setcoc 0", ".setcoc 2", ".setcoc 3"],
+      "action": "coc7.setCocRule"
+    }
+  ],
+  "copywritingKeys": [
+    {
+      "key": "大成功",
+      "label": "检定大成功",
+      "description": "属性或技能检定投出大成功时追加的骰娘台词（支持 ::权重:: 与 #表情标签#）",
+      "defaultLines": [
+        "::3::太耀眼了，连命运都忍不住为你让路呢！#高兴#",
+        "::1::这一手堪称奇迹，快收好这份幸运吧~#高兴#"
+      ]
+    },
+    {
+      "key": "极难成功",
+      "label": "检定极难成功",
+      "description": "属性或技能检定投出极难成功时追加的骰娘台词",
+      "defaultLines": [
+        "::2::漂亮！几乎无可挑剔的发挥呢。#高兴#",
+        "::1::这种精度，真是令人刮目相看呀。#高兴#"
+      ]
+    },
+    {
+      "key": "困难成功",
+      "label": "检定困难成功",
+      "description": "属性或技能检定投出困难成功时追加的骰娘台词",
+      "defaultLines": [
+        "::2::稳稳拿下困难检定，干得不错！#高兴#",
+        "::1::游刃有余，看来准备得很充分呢。#默认#"
+      ]
+    },
+    {
+      "key": "常规成功",
+      "label": "检定常规成功",
+      "description": "属性或技能检定投出常规成功时追加的骰娘台词",
+      "defaultLines": [
+        "::2::顺利通过，一切按计划进行。#默认#",
+        "::1::刚好够用，继续前进吧。#默认#"
+      ]
+    },
+    {
+      "key": "失败",
+      "label": "检定失败",
+      "description": "属性或技能检定失败时追加的骰娘台词",
+      "defaultLines": [
+        "::2::差了一点点呢……要再想想办法吗？#默认#",
+        "::1::哎呀，这次好像没能如愿哦。#嘲笑#"
+      ]
+    },
+    {
+      "key": "大失败",
+      "label": "检定大失败",
+      "description": "属性或技能检定投出大失败时追加的骰娘台词",
+      "defaultLines": [
+        "::3::哇哦……这个出目，守密人已经露出笑容了呢。#嘲笑#",
+        "::1::灾难性的失误！请系好安全带哦~#嘲笑#"
+      ]
+    },
+    {
+      "key": "理智检定_大成功",
+      "label": "理智检定大成功",
+      "description": "SC 理智检定投出大成功时追加的骰娘台词",
+      "defaultLines": [
+        "::2::钢铁般的意志！这点异象根本动摇不了你。#高兴#"
+      ]
+    },
+    {
+      "key": "理智检定_成功",
+      "label": "理智检定成功",
+      "description": "SC 理智检定成功时追加的骰娘台词",
+      "defaultLines": [
+        "::2::深呼吸，你勉强稳住了心神。#默认#"
+      ]
+    },
+    {
+      "key": "理智检定_失败",
+      "label": "理智检定失败",
+      "description": "SC 理智检定失败时追加的骰娘台词",
+      "defaultLines": [
+        "::2::理智的弦发出了不堪重负的轻响……#嘲笑#"
+      ]
+    },
+    {
+      "key": "理智检定_大失败",
+      "label": "理智检定大失败",
+      "description": "SC 理智检定投出大失败（损失取满）时追加的骰娘台词",
+      "defaultLines": [
+        "::2::直视深渊的代价来得又急又狠呢……#嘲笑#"
+      ]
+    },
+    {
+      "key": "疯狂_临时",
+      "label": "临时/即时疯狂（.ti）",
+      "description": "抽取即时疯狂症状时追加的骰娘台词",
+      "defaultLines": [
+        "::2::嘘——先别慌，这场混乱很快就会过去……大概吧。#嘲笑#"
+      ]
+    },
+    {
+      "key": "疯狂_总结",
+      "label": "总结疯狂（.li）",
+      "description": "抽取总结疯狂症状时追加的骰娘台词",
+      "defaultLines": [
+        "::2::空白的时光里究竟发生了什么，谁知道呢？#嘲笑#"
+      ]
+    },
+    {
+      "key": "成长_成功",
+      "label": "幕间成长成功（.en）",
+      "description": "技能幕间成长成功时追加的骰娘台词",
+      "defaultLines": [
+        "::2::实战果然是最好的老师，恭喜变强啦！#高兴#"
+      ]
+    },
+    {
+      "key": "成长_失败",
+      "label": "幕间成长失败（.en）",
+      "description": "技能幕间成长失败时追加的骰娘台词",
+      "defaultLines": [
+        "::2::看来这次的经验还不够深刻，下次再接再厉吧。#默认#"
+      ]
+    },
+    {
+      "key": "掷骰",
+      "label": "普通掷骰（.r）",
+      "description": "公开掷骰时追加的骰娘台词",
+      "defaultLines": [
+        "::2::骰子已经落下，命运自有安排。#默认#"
+      ]
     }
   ],
   "queries": [
