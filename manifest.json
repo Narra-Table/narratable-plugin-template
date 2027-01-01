@@ -287,7 +287,17 @@
   "windows": [
     {
       "windowId": "sheet",
-      "entry": "window/index.html"
+      "entry": "window/sheet.js",
+      "mode": "doormaker",
+      "slot": "room",
+      "title": "调查员角色卡"
+    },
+    {
+      "windowId": "character-editor",
+      "entry": "window/character-editor.js",
+      "mode": "doormaker",
+      "slot": "characterEditor",
+      "title": "调查员角色卡编辑"
     }
   ],
   "listeners": [
