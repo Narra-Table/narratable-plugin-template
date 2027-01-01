@@ -892,31 +892,46 @@ describe("build artifact, manifest & window contract sanity", () => {
   });
 
   it("verifies window files support 4-tier audience, madness shortcuts, skill growth, and keep bridge invariants", () => {
-    const html = readFileSync(path.join(rootDir, "window/index.html"), "utf8");
-    const js = readFileSync(path.join(rootDir, "window/index.js"), "utf8");
-    assert.equal(html.includes("retryBtn"), false);
-    assert.equal(js.includes("retryBtn"), false);
-    assert.equal(js.includes("submitting"), true);
-    assert.equal(js.includes("revision_conflict"), true);
-    assert.equal(js.includes("bridge.focusCharacter"), true);
-    assert.equal(js.includes("focusCharacterId"), true);
-    assert.match(js, /call\('close'\)\.catch/);
+    const manifest = JSON.parse(readFileSync(path.join(rootDir, "manifest.json"), "utf8"));
+    const sheetWin = manifest.windows.find((w) => w.windowId === "sheet");
+    const editorWin = manifest.windows.find((w) => w.windowId === "character-editor");
+    assert.deepEqual(sheetWin, {
+      windowId: "sheet",
+      entry: "window/sheet.js",
+      mode: "doormaker",
+      slot: "room",
+      title: "调查员角色卡",
+    });
+    assert.deepEqual(editorWin, {
+      windowId: "character-editor",
+      entry: "window/character-editor.js",
+      mode: "doormaker",
+      slot: "characterEditor",
+      title: "调查员角色卡编辑",
+    });
+
+    const sheetSrc = readFileSync(path.join(rootDir, "window-src/SheetApp.tsx"), "utf8");
+    assert.equal(sheetSrc.includes("retryBtn"), false);
+    assert.equal(sheetSrc.includes("submitting"), true);
+    assert.equal(sheetSrc.includes("revision_conflict"), true);
+    assert.equal(sheetSrc.includes("focusCharacter"), true);
+    assert.equal(sheetSrc.includes("focusCharacterId"), true);
+    assert.match(sheetSrc, /bridge\.call\('close'\)\.catch/);
 
     // 4-tier audience selector + member picker
-    assert.equal(html.includes('value="room"'), true);
-    assert.equal(html.includes('value="self_and_kp"'), true);
-    assert.equal(html.includes('value="kp"'), true);
-    assert.equal(html.includes('value="members"'), true);
-    assert.equal(html.includes("whisperMembersBox"), true);
-    assert.equal(js.includes("viewerUserId"), true);
-    assert.equal(js.includes("context.view.members"), true);
+    assert.equal(sheetSrc.includes("value: 'room'"), true);
+    assert.equal(sheetSrc.includes("value: 'self_and_kp'"), true);
+    assert.equal(sheetSrc.includes("value: 'kp'"), true);
+    assert.equal(sheetSrc.includes("value: 'members'"), true);
+    assert.equal(sheetSrc.includes("viewerUserId"), true);
+    assert.equal(sheetSrc.includes("view.members"), true);
 
     // Madness shortcuts & skill growth button
-    assert.equal(html.includes('data-madness="temporary"'), true);
-    assert.equal(html.includes('data-madness="summary"'), true);
-    assert.equal(js.includes("coc7.madness"), true);
-    assert.equal(js.includes("coc7.growth"), true);
-    assert.equal(js.includes("skill-en-btn"), true);
+    assert.equal(sheetSrc.includes("triggerMadness('temporary')"), true);
+    assert.equal(sheetSrc.includes("triggerMadness('summary')"), true);
+    assert.equal(sheetSrc.includes("coc7.madness"), true);
+    assert.equal(sheetSrc.includes("coc7.growth"), true);
+    assert.equal(sheetSrc.includes('label=".en"'), true);
   });
 
   it("verifies dist/plugin.js IIFE global plugin contract and clean dist/ when built", () => {

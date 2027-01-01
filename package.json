@@ -3,8 +3,8 @@
   "private": true,
   "license": "MIT",
   "scripts": {
-    "test": "node --test test/coc7.test.mjs",
-    "check": "tsc --noEmit && node ./build.mjs && node --test test/coc7.test.mjs",
+    "test": "node --test test/coc7.test.mjs test/window.test.mjs",
+    "check": "tsc --noEmit && tsc -p tsconfig.window.json --noEmit && node ./build.mjs && node --test test/coc7.test.mjs test/window.test.mjs",
     "build": "node ./build.mjs"
   },
   "devDependencies": {
